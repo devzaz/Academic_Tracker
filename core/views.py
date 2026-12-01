@@ -42,6 +42,8 @@ from .utils import (
     create_folder_zip,
     get_active_semester,
     get_active_courses,
+    get_active_sessions,
+    build_calendar_events
     )
 
 from django.utils import timezone
@@ -897,53 +899,83 @@ def assessment_list(request):
 
 
 
-@login_required
-def academic_calendar(request):
-    events = []
+# @login_required
+# def academic_calendar(request):
+#     events = []
+#     active_semester = get_active_semester(request.user)
 
-    # 🟢 Classes
-    for c in ClassSession.objects.filter(user=request.user):
-        events.append({
-            'title': c.course.name,
-            'start': f"{c.date}T{c.start_time}",
-            'color': '#22c55e',
-            'extendedProps': {'type': 'class'}
-        })
+#     # 🟢 Classes
 
-    # 🔴 Exams
-    for a in Assessment.objects.filter(user=request.user, course__semester=get_active_semester(request.user)):
-        events.append({
-            'title': f"{a.course.name} — {a.get_type_display()}",
-            'start': a.date.isoformat(),
-            'color': '#fca5a5',
-            'extendedProps': {'type': 'exam'}
-        })
+#     # for c in (
+#     #      ClassSession.objects
+#     # .filter(
+#     #     user=request.user,
+#     #     course__semester=active_semester
+#     # )
+#     # .select_related("course")
+#     # ):
+#     #     events.append({
+#     #         'title': c.course.name,
+#     #         'start': f"{c.date}T{c.start_time}",
+#     #         'color': '#22c55e',
+#     #         'extendedProps': {'type': 'class'}
+#     #     })
 
-    # 🟡 Global + User Events
-    # custom_events = CalendarEvent.objects.filter(
-    #     Q(is_global=True) |
-    #     Q(user=request.user)
-    # )
 
-    custom_events = CalendarEvent.objects.filter(
-        Q(is_global=True) |
-        Q(user=request.user)
-    )
+#     for c in get_active_sessions(request.user):
+#         events.append({
+#             'title': c.course.name,
+#             'start': f"{c.date}T{c.start_time}",
+#             'color': '#22c55e',
+#             'extendedProps': {'type': 'class'}
+#         })
 
-    for e in custom_events:
-        event = {
-            'title': e.title,
-            'start': e.start_date.isoformat(),
-            'color': '#800080',
-            'extendedProps': {'type': e.event_type}
-        }
+#     # 🔴 Exams
+#     for a in Assessment.objects.filter(user=request.user, course__semester=active_semester):
+#         events.append({
+#             'title': f"{a.course.name} — {a.get_type_display()}",
+#             'start': a.date.isoformat(),
+#             'color': '#fca5a5',
+#             'extendedProps': {'type': 'exam'}
+#         })
 
-        if e.end_date:
-            event['end'] = (e.end_date + timedelta(days=1)).isoformat()
+#     # 🟡 Global + User Events
+#     # custom_events = CalendarEvent.objects.filter(
+#     #     Q(is_global=True) |
+#     #     Q(user=request.user)
+#     # )
 
-        events.append(event)
+#     # custom_events = CalendarEvent.objects.filter(
+#     #     Q(is_global=True) |
+#     #     Q(user=request.user)
+#     # )
 
-    return render(request, 'calendar/main.html', {'events': events})
+#     custom_events = CalendarEvent.objects.filter(
+
+#         Q(is_global=True)
+
+#         |
+
+#         Q(
+#             user=request.user,
+#             semester=active_semester
+#         )
+#     )
+
+#     for e in custom_events:
+#         event = {
+#             'title': e.title,
+#             'start': e.start_date.isoformat(),
+#             'color': '#800080',
+#             'extendedProps': {'type': e.event_type}
+#         }
+
+#         if e.end_date:
+#             event['end'] = (e.end_date + timedelta(days=1)).isoformat()
+
+#         events.append(event)
+
+#     return render(request, 'calendar/main.html', {'events': events})
 
 
 
@@ -959,6 +991,23 @@ def academic_calendar(request):
 
 #     return render(request, 'calendar/form.html', {'form': form})
 
+
+
+@login_required
+def academic_calendar(request):
+    events = build_calendar_events(request.user)
+
+    print(events)   # Temporary debug
+
+    return render(
+        request,
+        "calendar/main.html",
+        {
+            "events": build_calendar_events(request.user)
+        }
+    )
+
+
 @login_required
 def add_calendar_event(request):
     form = CalendarEventForm(request.POST or None)
@@ -966,14 +1015,36 @@ def add_calendar_event(request):
     if form.is_valid():
         event = form.save(commit=False)
 
+        # if request.user.is_superuser:
+        #     # admin can create global events
+        #     event.is_global = True
+        #     event.user = None
+        
+        # else:
+        #     # normal user → personal event
+        #     event.user = request.user
+        #     event.is_global = False
+
+        active_semester = get_active_semester(request.user)
+
         if request.user.is_superuser:
-            # admin can create global events
-            event.is_global = True
             event.user = None
+            event.is_global = True
+            event.semester = None
+
         else:
-            # normal user → personal event
+            if not active_semester:
+                messages.error(
+                    request,
+                    "Please activate a semester first."
+                )
+                return redirect("semester_list")
+
             event.user = request.user
             event.is_global = False
+            event.semester = active_semester
+
+        event.save()
 
         event.save()
         return redirect('academic_calendar')

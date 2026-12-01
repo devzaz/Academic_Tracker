@@ -8,7 +8,21 @@ from .models import Course
 
 from .models import ClassSession
 
+from datetime import timedelta
+from django.db.models import Q
 
+from .models import (
+    CalendarEvent,
+    Assessment
+)
+
+
+CALENDAR_COLORS = {
+    "class": "#22c55e",      # Green
+    "exam": "#fca5a5",       # Light Red
+    "holiday": "#800080",    # Deep Purple
+    "event": "#3b82f6",      # Blue
+}
 
 
 def attendance_summary(course):
@@ -151,3 +165,122 @@ def get_active_sessions(user):
         )
         .select_related("course")
     )
+
+
+
+def build_calendar_events(user):
+    """
+    Returns all calendar events for the user's active semester.
+    Includes:
+    - Classes
+    - Assessments
+    - Personal Events
+    - Global Holidays/Events
+    """
+
+    events = []
+
+    active_semester = get_active_semester(user)
+
+    # ============================================
+    # Classes
+    # ============================================
+
+    if active_semester:
+
+        classes = (
+            get_active_sessions(user)
+            .order_by("date", "start_time")
+        )
+
+        for session in classes:
+
+            events.append({
+                "id": f"class-{session.id}",
+                "title": f"{session.course.course_code} • {session.course.name}",
+                "start": f"{session.date}T{session.start_time}",
+                "allDay": False,
+                "color": CALENDAR_COLORS["class"],
+
+                "extendedProps": {
+                    "type": "class",
+                    "status": session.status,
+                    "course": session.course.name,
+                    "course_id": session.course.id,
+                    "session_id": session.id,
+                    "teacher": session.course.teacher_name,
+                }
+            })
+
+        # ============================================
+        # Assessments
+        # ============================================
+
+        assessments = (
+            Assessment.objects
+            .filter(
+                user=user,
+                course__semester=active_semester
+            )
+            .select_related("course")
+            .order_by("date")
+        )
+
+        for assessment in assessments:
+
+            events.append({
+                "id": f"assessment-{assessment.id}",
+                "title": f"{assessment.course.course_code} • {assessment.get_type_display()}",
+                "start": assessment.date.isoformat(),
+                "allDay": True,
+                "color": CALENDAR_COLORS["exam"],
+
+                "extendedProps": {
+                    "type": "exam",
+                    "course": assessment.course.name,
+                    "course_id": assessment.course.id,
+                    "assessment_id": assessment.id,
+                    "exam_type": assessment.get_type_display(),
+                }
+            })
+
+    # ============================================
+    # Global + Personal Events
+    # ============================================
+
+    custom_events = CalendarEvent.objects.filter(
+        Q(is_global=True) |
+        Q(
+            user=user,
+            semester=active_semester
+        )
+    )
+
+    for event in custom_events:
+
+        calendar_event = {
+            "id": f"event-{event.id}",
+            "title": event.title,
+            "start": event.start_date.isoformat(),
+            "allDay": True,
+            "color": CALENDAR_COLORS.get(
+                event.event_type,
+                CALENDAR_COLORS["event"]
+            ),
+
+            "extendedProps": {
+                "type": event.event_type,
+                "event_id": event.id,
+                "is_global": event.is_global,
+            }
+        }
+
+        # Multi-day event support
+        if event.end_date:
+            calendar_event["end"] = (
+                event.end_date + timedelta(days=1)
+            ).isoformat()
+
+        events.append(calendar_event)
+
+    return events

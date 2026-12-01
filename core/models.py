@@ -298,6 +298,13 @@ class CalendarEvent(models.Model):
         blank=True
     )
     # user = NULL → global event
+    semester = models.ForeignKey(
+        Semester,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="calendar_events"
+    )
 
     title = models.CharField(max_length=200)
     event_type = models.CharField(max_length=20, choices=EVENT_TYPES)
