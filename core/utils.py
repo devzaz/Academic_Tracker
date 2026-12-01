@@ -13,8 +13,9 @@ from django.db.models import Q
 
 from .models import (
     CalendarEvent,
-    Assessment
+    Assessment,
 )
+from django.utils import timezone
 
 
 CALENDAR_COLORS = {
@@ -124,6 +125,36 @@ def get_active_semester(user):
     )
 
 
+def get_current_semester(request):
+    """Return this user's selected semester, falling back to their active one."""
+    selected_id = request.session.get("selected_semester_id")
+    if selected_id:
+        semester = Semester.objects.filter(
+            user=request.user,
+            pk=selected_id,
+        ).first()
+        if semester:
+            return semester
+        request.session.pop("selected_semester_id", None)
+    return get_active_semester(request.user)
+
+
+def semester_is_locked(semester):
+    """A manually locked semester or one past its end date is read-only."""
+    return bool(
+        semester
+        and (semester.is_locked or (
+            semester.end_date and semester.end_date < timezone.localdate()
+        ))
+    )
+
+
+def get_semester_courses(user, semester):
+    if not semester:
+        return Course.objects.none()
+    return Course.objects.filter(user=user, semester=semester).order_by("course_code")
+
+
 
 def get_active_courses(user):
     """
@@ -136,23 +167,16 @@ def get_active_courses(user):
     if not active_semester:
         return Course.objects.none()
 
-    return (
-        Course.objects
-        .filter(
-            user=user,
-            semester=active_semester
-        )
-        .order_by("course_code")
-    )
+    return get_semester_courses(user, active_semester)
 
 
-def get_active_sessions(user):
+def get_active_sessions(user, semester=None):
     """
     Returns all class sessions belonging
     to the active semester.
     """
 
-    active_semester = get_active_semester(user)
+    active_semester = semester or get_active_semester(user)
 
     if not active_semester:
         return ClassSession.objects.none()
@@ -168,7 +192,7 @@ def get_active_sessions(user):
 
 
 
-def build_calendar_events(user):
+def build_calendar_events(user, semester=None):
     """
     Returns all calendar events for the user's active semester.
     Includes:
@@ -180,7 +204,7 @@ def build_calendar_events(user):
 
     events = []
 
-    active_semester = get_active_semester(user)
+    active_semester = semester or get_active_semester(user)
 
     # ============================================
     # Classes
@@ -189,7 +213,7 @@ def build_calendar_events(user):
     if active_semester:
 
         classes = (
-            get_active_sessions(user)
+            get_active_sessions(user, active_semester)
             .order_by("date", "start_time")
         )
 

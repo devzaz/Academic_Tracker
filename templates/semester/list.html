@@ -43,6 +43,9 @@
                         Active
                     </span>
                 {% endif %}
+                {% if s.is_locked or s.end_date and s.end_date < today %}
+                    <span class="inline-block mt-2 text-xs font-medium bg-amber-600/20 text-amber-300 px-2 py-0.5 rounded">Locked</span>
+                {% endif %}
             </div>
 
             <!-- Actions -->
@@ -51,10 +54,16 @@
                    class="text-blue-400 hover:underline">
                     Edit
                 </a>
-                <a href="{% url 'semester_delete' s.id %}"
-                   class="text-red-400 hover:underline">
-                    Delete
-                </a>
+                {% if not s.is_locked %}
+                    <form method="post" action="{% url 'semester_lock' s.id %}">
+                        {% csrf_token %}
+                        <button class="text-amber-300 hover:underline" type="submit">Lock</button>
+                    </form>
+                {% endif %}
+                <form method="post" action="{% url 'semester_delete' s.id %}">
+                    {% csrf_token %}
+                    <button type="submit" class="text-red-400 hover:underline">Delete</button>
+                </form>
             </div>
         </div>
     {% empty %}

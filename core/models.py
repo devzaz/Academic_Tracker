@@ -38,6 +38,10 @@ class Semester(models.Model):
     start_date = models.DateField()
     end_date = models.DateField(null=True, blank=True)
     is_active  = models.BooleanField(default=False)
+    is_locked = models.BooleanField(
+        default=False,
+        help_text="Lock this semester to prevent academic records from being changed.",
+    )
 
     class Meta:
         ordering = ['-start_date']

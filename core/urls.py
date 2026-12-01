@@ -9,6 +9,8 @@ urlpatterns = [
 
     # Semester URL list
     path('semesters/', views.semester_list, name='semester_list'),
+    path('semesters/switch/', views.semester_switch, name='semester_switch'),
+    path('semesters/<int:pk>/lock/', views.semester_lock, name='semester_lock'),
     path('semesters/add/', views.semester_create, name='semester_create'),
     path('semesters/<int:pk>/delete/', views.semester_delete, name='semester_delete'),
     # Course URLs list

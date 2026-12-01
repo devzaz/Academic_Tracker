@@ -79,6 +79,7 @@ TEMPLATES = [
                 'django.template.context_processors.request',
                 'django.contrib.auth.context_processors.auth',
                 'django.contrib.messages.context_processors.messages',
+                'core.context_processors.semester_context',
             ],
         },
     },
@@ -201,10 +202,7 @@ STORAGES = {
 STATIC_URL = "/static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"  # where collectstatic puts built assets
 
-# Folders of source static assets during development (plural!)
-STATICFILES_DIRS = [
-    BASE_DIR / "public" / "static",
-]
+# Static assets are currently served from app static directories and STATIC_ROOT.
 
 # --- Media (user uploads) ---
 MEDIA_URL = "/media/"

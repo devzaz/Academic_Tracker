@@ -2,6 +2,7 @@ from django.shortcuts import render
 from django.http import HttpResponse, Http404
 from django.contrib.auth.views import LoginView
 from django.contrib.auth.decorators import login_required
+from functools import wraps
 from django.contrib import messages
 
 from django.shortcuts import render, redirect, get_object_or_404
@@ -40,9 +41,9 @@ from .utils import (
     missable_classes, 
     get_general_category,
     create_folder_zip,
-    get_active_semester,
-    get_active_courses,
-    get_active_sessions,
+    get_current_semester,
+    get_semester_courses,
+    semester_is_locked,
     build_calendar_events
     )
 
@@ -55,6 +56,18 @@ from django.views.decorators.http import require_POST
 import zipfile
 from django.core.files.base import ContentFile
 from io import BytesIO
+
+
+def require_writable_semester(view_func):
+    @wraps(view_func)
+    def wrapped(request, *args, **kwargs):
+        semester = get_current_semester(request)
+        if semester_is_locked(semester):
+            messages.error(request, "This semester is locked and read-only.")
+            return redirect(request.META.get("HTTP_REFERER") or "dashboard")
+        request.current_semester = semester
+        return view_func(request, *args, **kwargs)
+    return wrapped
 
 
 class UserLoginView(LoginView):
@@ -87,14 +100,13 @@ def approve_user(request, user_id):
 
 @login_required
 def dashboard(request):
-    
-    active_semester = get_active_semester(request.user)
+    active_semester = get_current_semester(request)
     if not active_semester:
         return render(
             request,
             "dashboard.html",
             {
-                "active_semester": None,
+                "current_semester": None,
                 "course_data": [],
                 "overall_percentage": 0,
                 "semester_courses": 0,
@@ -104,7 +116,7 @@ def dashboard(request):
     #         user=request.user,
     #         semester=active_semester
     #     )
-    courses = get_active_courses(request.user)
+    courses = get_semester_courses(request.user, active_semester)
 
     total_attended = 0
     total_effective = 0
@@ -140,7 +152,7 @@ def dashboard(request):
     return render(request, 'dashboard.html', {
         'overall_percentage': round(overall_percentage, 2),
         'course_data': course_data,
-        'active_semester': active_semester,
+        'current_semester': active_semester,
         'semester_courses': semester_courses
     })
     return render(request, 'dashboard.html')
@@ -177,9 +189,33 @@ def approve_users(request):
 def semester_list(request):
     semesters = Semester.objects.filter(user=request.user)
     context ={
-        'semesters':semesters
+        'semesters':semesters,
+        'today': timezone.localdate(),
     }
     return render(request, 'semester/list.html', context)
+
+
+@login_required
+@require_POST
+def semester_switch(request):
+    semester = get_object_or_404(
+        Semester,
+        pk=request.POST.get("semester_id"),
+        user=request.user,
+    )
+    request.session["selected_semester_id"] = semester.pk
+    return redirect(request.META.get("HTTP_REFERER") or "dashboard")
+
+
+@login_required
+@require_POST
+def semester_lock(request, pk):
+    semester = get_object_or_404(Semester, pk=pk, user=request.user)
+    if not semester.is_locked:
+        semester.is_locked = True
+        semester.save(update_fields=["is_locked"])
+        messages.success(request, f"{semester.name} is now locked.")
+    return redirect("semester_list")
 
 @login_required
 def semester_create(request):
@@ -192,15 +228,19 @@ def semester_create(request):
     return render(request, 'semester/form.html', {'form': form})
 
 @login_required
+@require_POST
 def semester_delete(request, pk):
     semester = get_object_or_404(Semester, pk=pk, user=request.user)
+    if semester_is_locked(semester):
+        messages.error(request, "Locked semesters cannot be deleted.")
+        return redirect("semester_list")
     semester.delete()
     return redirect('semester_list')
 
 
 @login_required
 def course_list(request):
-    active_semester = get_active_semester(request.user)
+    active_semester = get_current_semester(request)
 
     if not active_semester:
         messages.warning(
@@ -213,13 +253,14 @@ def course_list(request):
     #     user=request.user,
     #     semester=active_semester
     # )
-    courses = get_active_courses(request.user)
+    courses = get_semester_courses(request.user, active_semester)
 
     return render(request, 'course/list.html', {'courses': courses})
 
 @login_required
+@require_writable_semester
 def course_create(request):
-    active_semester = get_active_semester(request.user)
+    active_semester = request.current_semester
 
     if not active_semester:
         messages.error(
@@ -243,16 +284,21 @@ def course_create(request):
 
 
 @login_required
+@require_writable_semester
 def course_delete(request, pk):
-    course = get_object_or_404(Course, pk=pk, user=request.user)
+    semester = request.current_semester
+    course = get_object_or_404(
+        Course, pk=pk, user=request.user, semester=semester
+    )
     course.delete()
     return redirect('course_list')
 
 
 @login_required
+@require_writable_semester
 def plan_class(request):
     form = ClassSessionForm(request.POST or None)
-    active_semester = get_active_semester(request.user)
+    active_semester = request.current_semester
 
     if not active_semester:
         messages.error(
@@ -266,7 +312,7 @@ def plan_class(request):
     #     semester=active_semester
     # )
 
-    form.fields["course"].queryset = get_active_courses(request.user)
+    form.fields["course"].queryset = get_semester_courses(request.user, active_semester)
     if form.is_valid():
         session = form.save(commit=False)
         session.user = request.user
@@ -293,7 +339,7 @@ def plan_class(request):
 def tomorrow_classes(request):
     tomorrow = date.today() + timedelta(days=1)
 
-    active_semester = get_active_semester(request.user)
+    active_semester = get_current_semester(request)
 
     if not active_semester:
         messages.warning(
@@ -317,7 +363,7 @@ def tomorrow_classes(request):
     return render(request, "class_session/tomorrow.html", {
         "sessions": sessions,
         "tomorrow": tomorrow,
-        "active_semester": active_semester,
+        "current_semester": active_semester,
     })
 
 # @login_required
@@ -338,8 +384,9 @@ def tomorrow_classes(request):
 
 
 @login_required
+@require_writable_semester
 def edit_class_session(request, pk):
-    active_semester = get_active_semester(request.user)
+    active_semester = request.current_semester
 
     if not active_semester:
         messages.error(
@@ -365,7 +412,7 @@ def edit_class_session(request, pk):
     #     user=request.user,
     #     semester=active_semester,
     # )
-    form.fields["course"].queryset = get_active_courses(request.user)
+    form.fields["course"].queryset = get_semester_courses(request.user, active_semester)
 
     if form.is_valid():
         updated_session = form.save(commit=False)
@@ -388,7 +435,7 @@ def edit_class_session(request, pk):
         {
             "form": form,
             "session": session,
-            "active_semester": active_semester,
+            "current_semester": active_semester,
         },
     )
 
@@ -397,7 +444,7 @@ def edit_class_session(request, pk):
 def mark_attendance(request):
     today = date.today()
 
-    active_semester = get_active_semester(request.user)
+    active_semester = get_current_semester(request)
 
     if not active_semester:
         messages.warning(
@@ -420,6 +467,7 @@ def mark_attendance(request):
 
     context ={
         'sessions': sessions,
+        'current_semester': active_semester,
     }
     return render(request, 'attendance/mark.html',context)
 
@@ -441,6 +489,7 @@ def mark_attendance(request):
 #     return redirect('mark_attendance')
 
 @login_required
+@require_writable_semester
 def update_attendance_status(request, pk):
     if request.method != 'POST':
         return redirect('mark_attendance')
@@ -453,7 +502,7 @@ def update_attendance_status(request, pk):
     if status not in ['completed', 'absent', 'cancelled', 'no_attendance']:
         return redirect('mark_attendance')
 
-    active_semester = get_active_semester(request.user)
+    active_semester = request.current_semester
 
     session = get_object_or_404(
         ClassSession,
@@ -472,7 +521,7 @@ def update_attendance_status(request, pk):
 
 @login_required
 def course_attendance_stats(request):
-    active_semester = get_active_semester(request.user)
+    active_semester = get_current_semester(request)
 
     courses = Course.objects.filter(
         user=request.user,
@@ -502,12 +551,15 @@ def course_attendance_stats(request):
             'percentage': round(percentage, 2)
         })
 
-    return render(request, 'attendance/stats.html', {'stats': stats})
+    return render(request, 'attendance/stats.html', {
+        'stats': stats,
+        'current_semester': active_semester,
+    })
 
 
 @login_required
 def smart_attendance(request):
-    active_semester = get_active_semester(request.user)
+    active_semester = get_current_semester(request)
 
     courses = Course.objects.filter(
         user=request.user,
@@ -526,20 +578,24 @@ def smart_attendance(request):
             'warning': summary['percentage'] < 75
         })
 
-    return render(request, 'attendance/smart.html', {'data': data})
+    return render(request, 'attendance/smart.html', {
+        'data': data,
+        'current_semester': active_semester,
+    })
 
 
 @login_required
 def marks_overview(request):
-    courses = get_active_courses(request.user)
+    active_semester = get_current_semester(request)
+    courses = get_semester_courses(request.user, active_semester)
     
     data = []
 
     for course in courses:
-        mark, _ = CourseMark.objects.get_or_create(
+        mark = CourseMark.objects.filter(
             user=request.user,
-            course=course
-        )
+            course=course,
+        ).first() or CourseMark(user=request.user, course=course)
 
         data.append({
             'course': course,
@@ -548,18 +604,19 @@ def marks_overview(request):
 
     return render(request, "marks/overview.html", {
         "data": data,
-        "active_semester": get_active_semester(request.user),
+        "current_semester": active_semester,
     })
 
 
 @login_required
+@require_writable_semester
 def edit_marks(request, course_id):
     # course = get_object_or_404(
     #     Course,
     #     id=course_id,
     #     user=request.user
     # )
-    active_semester = get_active_semester(request.user)
+    active_semester = request.current_semester
 
     course = get_object_or_404(
         Course,
@@ -569,7 +626,7 @@ def edit_marks(request, course_id):
     )
 
     # Testing
-    active_courses = get_active_courses(request.user)
+    active_courses = get_semester_courses(request.user, active_semester)
 
     if not active_courses.exists():
         messages.info(
@@ -644,14 +701,24 @@ def folder_view(request, folder_id):
         user=request.user
     )
 
+    current_semester = get_current_semester(request)
     files = StoredFile.objects.filter(
         user=request.user,
         folder=folder
+    ).filter(
+        Q(course__isnull=True) | Q(course__semester=current_semester)
     ).order_by("-uploaded_at")
 
     upload_form = FileUploadForm(request.POST or None, request.FILES or None)
     upload_form.fields["folder"].queryset = Folder.objects.filter(user=request.user)
+    upload_form.fields["course"].queryset = get_semester_courses(
+        request.user, current_semester
+    )
     upload_form.fields["folder"].initial = folder
+
+    if request.method == "POST" and semester_is_locked(current_semester):
+        messages.error(request, "This semester is locked and read-only.")
+        return redirect("folder_view", folder_id=folder.id)
 
     if upload_form.is_valid():
         obj = upload_form.save(commit=False)
@@ -723,8 +790,21 @@ def edit_folder(request, folder_id):
 
 
 @login_required
+@require_POST
 def delete_file(request, file_id):
-    file = get_object_or_404(StoredFile, id=file_id, user=request.user)
+    file = get_object_or_404(
+        StoredFile.objects.filter(
+            Q(course__isnull=True)
+            | Q(course__semester=get_current_semester(request))
+        ),
+        id=file_id,
+        user=request.user,
+    )
+    if file.course and semester_is_locked(file.course.semester):
+        messages.error(request, "Files for a locked semester cannot be deleted.")
+        if file.folder_id:
+            return redirect("folder_view", folder_id=file.folder_id)
+        return redirect("file_hub")
     file.file.delete(save=False)  # deletes from R2
     file.delete()
     return redirect(request.META.get("HTTP_REFERER", "file_hub"))
@@ -766,6 +846,9 @@ def semester_edit(request, pk):
     semester = get_object_or_404(
         Semester, pk=pk, user=request.user
     )
+    if semester_is_locked(semester):
+        messages.error(request, "Locked semesters cannot be edited.")
+        return redirect("semester_list")
     form = SemesterForm(request.POST or None, instance=semester)
 
     if form.is_valid():
@@ -776,14 +859,13 @@ def semester_edit(request, pk):
 
 
 @login_required
+@require_writable_semester
 def course_edit(request, pk):
+    active_semester = request.current_semester
     course = get_object_or_404(
-        Course, pk=pk, user=request.user
+        Course, pk=pk, user=request.user, semester=active_semester
     )
     form = CourseForm(request.POST or None, instance=course)
-    form.fields['semester'].queryset = Semester.objects.filter(
-        user=request.user
-    )
 
     if form.is_valid():
         form.save()
@@ -793,6 +875,7 @@ def course_edit(request, pk):
 
 
 @login_required
+@require_writable_semester
 def assessment_edit(request, pk):
     # assessment = get_object_or_404(
     #     Assessment, pk=pk, user=request.user
@@ -802,12 +885,12 @@ def assessment_edit(request, pk):
         Assessment,
         pk=pk,
         user=request.user,
-        course__semester=get_active_semester(request.user),
+        course__semester=request.current_semester,
     )
 
     form = AssessmentForm(request.POST or None, instance=assessment)
-    form.fields['course'].queryset = Course.objects.filter(
-        user=request.user
+    form.fields['course'].queryset = get_semester_courses(
+        request.user, request.current_semester
     )
 
     if form.is_valid():
@@ -818,9 +901,11 @@ def assessment_edit(request, pk):
 
 
 @login_required
+@require_writable_semester
 def assessment_delete(request, pk):
     assessment = get_object_or_404(
-        Assessment, pk=pk, user=request.user
+        Assessment, pk=pk, user=request.user,
+        course__semester=request.current_semester,
     )
     assessment.delete()
     return redirect('assessment_list')
@@ -828,7 +913,7 @@ def assessment_delete(request, pk):
 
 @login_required
 def class_history_courses(request):
-    courses = Course.objects.filter(user=request.user)
+    courses = get_semester_courses(request.user, get_current_semester(request))
     return render(request, 'history/course_list.html', {
         'courses': courses
     })
@@ -837,7 +922,8 @@ def class_history_courses(request):
 @login_required
 def class_history_detail(request, course_id):
     course = get_object_or_404(
-        Course, id=course_id, user=request.user
+        Course, id=course_id, user=request.user,
+        semester=get_current_semester(request),
     )
 
     sessions = ClassSession.objects.filter(
@@ -851,11 +937,14 @@ def class_history_detail(request, course_id):
 
 
 @login_required
+@require_writable_semester
 def assessment_create(request):
     form = AssessmentForm(request.POST or None)
     # form.fields['course'].queryset = Course.objects.filter(user=request.user)
 
-    form.fields["course"].queryset = get_active_courses(request.user)
+    form.fields["course"].queryset = get_semester_courses(
+        request.user, request.current_semester
+    )
 
     if form.is_valid():
         assessment = form.save(commit=False)
@@ -875,14 +964,13 @@ def assessment_list(request):
     #     user=request.user
     # ).order_by('date')
 
-    active_semester = get_active_semester(request.user)
+    active_semester = get_current_semester(request)
 
     assessments = (
         Assessment.objects
         .filter(
             user=request.user,
-            # course__semester=active_semester
-            course__semester=get_active_semester(request.user)
+            course__semester=active_semester
         )
         .select_related("course")
         .order_by("date")
@@ -895,7 +983,10 @@ def assessment_list(request):
             'warning': today <= a.date <= warning_date
         })
 
-    return render(request, 'assessment/list.html', {'data': data})
+    return render(request, 'assessment/list.html', {
+        'data': data,
+        'current_semester': active_semester,
+    })
 
 
 
@@ -995,20 +1086,20 @@ def assessment_list(request):
 
 @login_required
 def academic_calendar(request):
-    events = build_calendar_events(request.user)
-
-    print(events)   # Temporary debug
+    events = build_calendar_events(request.user, get_current_semester(request))
 
     return render(
         request,
         "calendar/main.html",
         {
-            "events": build_calendar_events(request.user)
+            "events": events,
+            "current_semester": get_current_semester(request),
         }
     )
 
 
 @login_required
+@require_writable_semester
 def add_calendar_event(request):
     form = CalendarEventForm(request.POST or None)
 
@@ -1025,7 +1116,7 @@ def add_calendar_event(request):
         #     event.user = request.user
         #     event.is_global = False
 
-        active_semester = get_active_semester(request.user)
+        active_semester = request.current_semester
 
         if request.user.is_superuser:
             event.user = None
@@ -1045,8 +1136,6 @@ def add_calendar_event(request):
             event.semester = active_semester
 
         event.save()
-
-        event.save()
         return redirect('academic_calendar')
 
     return render(request, 'calendar/form.html', {'form': form})
@@ -1060,7 +1149,10 @@ def add_calendar_event(request):
 @login_required
 def share_file(request, file_id):
     file = get_object_or_404(
-        StoredFile,
+        StoredFile.objects.filter(
+            Q(course__isnull=True)
+            | Q(course__semester=get_current_semester(request))
+        ),
         id=file_id,
         user=request.user
     )
